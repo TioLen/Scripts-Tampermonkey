@@ -1526,18 +1526,43 @@ function abrirModalRegistros(lista, tituloModal = "Links dos Registros") {
             const headers = table.querySelectorAll(CONFIG.headerSelector);
             if (!headers.length) return;
 
-            const lastHeader = headers[headers.length - 1];
+            let notaHeader = table.querySelector(`th.${CONFIG.headerClass}`);
 
-            // Evita duplicação
-            if (table.querySelector(`th.${CONFIG.headerClass}`)) return;
+            if (!notaHeader) {
+                const lastHeader = headers[headers.length - 1];
 
-            const th = document.createElement('th');
-            th.className = CONFIG.headerClass;
-            th.scope = 'col';
-            th.textContent = CONFIG.headerLabel;
+                notaHeader = document.createElement('th');
+                notaHeader.className = CONFIG.headerClass;
+                notaHeader.scope = 'col';
 
-            // Insere imediatamente após o último cabeçalho de atividade
-            lastHeader.insertAdjacentElement('afterend', th);
+                lastHeader.insertAdjacentElement('afterend', notaHeader);
+            }
+
+            // Evita adicionar o botão várias vezes
+            if (!notaHeader.querySelector('.nota-copy-btn')) {
+                notaHeader.replaceChildren();
+
+                const container = document.createElement('div');
+                container.className = 'nota-header-container';
+
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'nota-copy-btn';
+                button.textContent = '📝 Copiar';
+                button.title = 'Copiar nomes e notas para uma planilha';
+
+                button.addEventListener('click', (event) => {
+                    event.stopPropagation();
+                    copyGrades();
+                });
+
+                const label = document.createElement('span');
+                label.className = 'nota-header-label';
+                label.textContent = CONFIG.headerLabel;
+
+                container.append(button, label);
+                notaHeader.appendChild(container);
+            }
         }
 
         // --------------------------------------------------------
@@ -1676,6 +1701,85 @@ function abrirModalRegistros(lista, tituloModal = "Links dos Registros") {
             return observer;
         }
 
+        function getStudentName(row) {
+            // Preferencialmente, o link que contém o nome do aluno
+            const nameLink = row.querySelector('th a');
+
+            if (nameLink) {
+                return nameLink.textContent.trim();
+            }
+
+            // Fallback: primeiro cabeçalho de linha
+            const rowHeader = row.querySelector('th');
+
+            if (rowHeader) {
+                return rowHeader.textContent.trim();
+            }
+
+            return 'Aluno desconhecido';
+        }
+
+        function getGradeText(row) {
+            const gradeCell = row.querySelector(`td.${CONFIG.cellClass}`);
+            return gradeCell?.textContent.trim() || '0,00';
+        }
+
+        async function copyGrades() {
+            const table = getTable();
+            if (!table) return;
+
+            const rows = Array.from(table.querySelectorAll('tbody tr'));
+
+            const data = [
+                ['Aluno', 'Nota'],
+                ...rows.map(row => [
+                    getStudentName(row),
+                    getGradeText(row)
+                ])
+            ];
+
+            // TSV: colunas separadas por tabulação, linhas por newline
+            const text = data
+            .map(columns => columns.join('\t'))
+            .join('\n');
+
+            try {
+                await navigator.clipboard.writeText(text);
+                showCopyFeedback('Copiado!');
+            } catch (error) {
+                // Fallback para contextos em que Clipboard API não funciona
+                copyWithFallback(text);
+                showCopyFeedback('Copiado!');
+            }
+        }
+
+        function copyWithFallback(text) {
+            const textarea = document.createElement('textarea');
+
+            textarea.value = text;
+            textarea.style.position = 'fixed';
+            textarea.style.opacity = '0';
+            textarea.style.left = '-9999px';
+
+            document.body.appendChild(textarea);
+            textarea.select();
+
+            document.execCommand('copy');
+            textarea.remove();
+        }
+
+        function showCopyFeedback(message) {
+            const button = document.querySelector('#completion-progress .nota-copy-btn');
+            if (!button) return;
+
+            const originalText = button.textContent;
+            button.textContent = message;
+
+            setTimeout(() => {
+                button.textContent = originalText;
+            }, 1500);
+        }
+
         // --------------------------------------------------------
         // API pública
         // --------------------------------------------------------
@@ -1731,6 +1835,42 @@ function abrirModalRegistros(lista, tituloModal = "Links dos Registros") {
             left: 0;
             z-index: 11;
             background: #f1f1f1;
+        }
+
+        /* Layout do cabeçalho Nota */
+        #completion-progress th.nota .nota-header-container {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 5px;
+        }
+
+        /* Botão de copiar */
+        #completion-progress .nota-copy-btn {
+            font-size: 10px;
+            line-height: 1.2;
+            padding: 5px 7px;
+            border: 1px solid #b7c9d6;
+            border-radius: 4px;
+            background: #eaf2f8;
+            color: #234b67;
+            cursor: pointer;
+            white-space: nowrap;
+            transition: background 0.2s, transform 0.1s;
+        }
+
+        #completion-progress .nota-copy-btn:hover {
+            background: #d5e7f5;
+        }
+
+        #completion-progress .nota-copy-btn:active {
+            transform: scale(0.96);
+        }
+
+        /* Texto Nota */
+        #completion-progress .nota-header-label {
+            font-weight: bold;
         }
     `;
 
