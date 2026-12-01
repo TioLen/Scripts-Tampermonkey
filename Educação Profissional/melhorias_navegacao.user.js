@@ -31,6 +31,8 @@
     let botaoExportarCSV = null;
     let botoesRelatorioOcultos = false;
 
+    let collectionResumeRunning = false;
+
     function aplicarFadeEmBotao(botao) {
         botao.style.opacity = "0.65";
         botao.style.transition = "opacity 0.2s ease";
@@ -1490,6 +1492,111 @@ function abrirModalRegistros(lista, tituloModal = "Links dos Registros") {
     // ============================================================
 
     const StudentGrades = (() => {
+
+        const STORAGE_KEY = 'studentGrades_multiPage';
+        const INCLUDE_COLUMNS_KEY = 'studentGrades_includeColumns';
+        const DEFAULT_INCLUDE_COLUMNS = true;
+
+        function getIncludeColumns() {
+            const savedValue = localStorage.getItem(INCLUDE_COLUMNS_KEY);
+
+            return savedValue === null
+                ? DEFAULT_INCLUDE_COLUMNS
+            : savedValue === 'true';
+        }
+
+        function setIncludeColumns(value) {
+            localStorage.setItem(INCLUDE_COLUMNS_KEY, String(value));
+        }
+
+
+        function getCurrentPageNumber() {
+            // Preferencialmente, identifica a página ativa pela paginação
+            const activePage = document.querySelector(
+                '#completion-progress ~ * li.active[data-page-number], ' +
+                'li.active[data-page-number]'
+            );
+
+            if (activePage) {
+                return Number(activePage.dataset.pageNumber);
+            }
+
+            // Moodle usa page=0 para primeira página, page=1 para segunda
+            const url = new URL(window.location.href);
+            const pageParam = Number(url.searchParams.get('page') || 0);
+
+            return pageParam + 1;
+        }
+
+        function getNextPageLink() {
+            const currentPage = getCurrentPageNumber();
+            const nextPageNumber = currentPage + 1;
+
+            const nextPageItem = document.querySelector(
+                `li.page-item[data-page-number="${nextPageNumber}"] a.page-link`
+            );
+
+            return nextPageItem?.href || null;
+        }
+
+        function getCurrentPageGrades() {
+            const table = getTable();
+            if (!table) return [];
+
+            return Array.from(table.querySelectorAll('tbody tr'))
+                .map(row => ({
+                    name: getStudentName(row),
+                    grade: getGradeText(row)
+                }))
+                .filter(student => student.name && student.name !== 'Aluno desconhecido');
+        }
+
+        function saveCollection(data) {
+            sessionStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+        }
+
+        function loadCollection() {
+            try {
+                return JSON.parse(sessionStorage.getItem(STORAGE_KEY)) || null;
+            } catch {
+                return null;
+            }
+        }
+
+        function clearCollection() {
+            sessionStorage.removeItem(STORAGE_KEY);
+        }
+
+        function toTSV(students) {
+            const data = students.map(student => [
+                student.name,
+                student.grade
+            ]);
+
+            // Inclui cabeçalhos apenas se a preferência estiver habilitada
+            if (getIncludeColumns()) {
+                data.unshift(['Aluno', 'Nota']);
+            }
+
+            return data
+                .map(row => row.join('\t'))
+                .join('\n');
+        }
+
+        async function writeClipboard(text) {
+            try {
+                await navigator.clipboard.writeText(text);
+                return true;
+            } catch (error) {
+                try {
+                    copyWithFallback(text);
+                    return true;
+                } catch {
+                    return false;
+                }
+            }
+        }
+
         'use strict';
 
         const CONFIG = {
@@ -1545,10 +1652,31 @@ function abrirModalRegistros(lista, tituloModal = "Links dos Registros") {
                 const container = document.createElement('div');
                 container.className = 'nota-header-container';
 
+                // Checkbox
+                const checkboxContainer = document.createElement('label');
+                checkboxContainer.className = 'nota-include-columns';
+
+                const checkbox = document.createElement('input');
+                checkbox.type = 'checkbox';
+                checkbox.checked = getIncludeColumns();
+
+                checkbox.title =
+                    'Inclui os cabeçalhos "Aluno" e "Nota" na primeira linha do conteúdo copiado.';
+
+                checkbox.addEventListener('change', () => {
+                    setIncludeColumns(checkbox.checked);
+                });
+
+                const checkboxLabel = document.createElement('span');
+                checkboxLabel.textContent = 'Incluir colunas';
+
+                checkboxContainer.append(checkbox, checkboxLabel);
+
+                // Botão
                 const button = document.createElement('button');
                 button.type = 'button';
                 button.className = 'nota-copy-btn';
-                button.textContent = '📝 Copiar';
+                button.textContent = '📋 Copiar notas';
                 button.title = 'Copiar nomes e notas para uma planilha';
 
                 button.addEventListener('click', (event) => {
@@ -1556,11 +1684,13 @@ function abrirModalRegistros(lista, tituloModal = "Links dos Registros") {
                     copyGrades();
                 });
 
+                // Texto do cabeçalho
                 const label = document.createElement('span');
                 label.className = 'nota-header-label';
                 label.textContent = CONFIG.headerLabel;
 
-                container.append(button, label);
+                // Ordem vertical
+                container.append(checkboxContainer, button, label);
                 notaHeader.appendChild(container);
             }
         }
@@ -1677,9 +1807,12 @@ function abrirModalRegistros(lista, tituloModal = "Links dos Registros") {
             const table = getTable();
             if (!table) return;
 
+            applyStickyGradeStyles();
             createHeader();
             updateAllRows();
-            applyStickyGradeStyles();
+
+            // Se existe uma coleta em andamento, continua automaticamente
+            resumeGradeCollection();
         }
 
         // --------------------------------------------------------
@@ -1722,39 +1855,146 @@ function abrirModalRegistros(lista, tituloModal = "Links dos Registros") {
         function getGradeText(row) {
             const gradeCell = row.querySelector(`td.${CONFIG.cellClass}`);
             if (!gradeCell) return '0,00';
-            // conversão para vírgula
             return gradeCell.textContent.trim().replace('.', ',');
         }
-        
 
         async function copyGrades() {
-            const table = getTable();
-            if (!table) return;
+            const students = getCurrentPageGrades();
+            const nextPage = getNextPageLink();
 
-            const rows = Array.from(table.querySelectorAll('tbody tr'));
+            const collection = {
+                students,
+                visitedPages: [getCurrentPageNumber()],
+                startedAt: Date.now()
+            };
 
-            const data = [
-                ['Aluno', 'Nota'],
-                ...rows.map(row => [
-                    getStudentName(row),
-                    getGradeText(row)
-                ])
-            ];
+            saveCollection(collection);
 
-            // TSV: colunas separadas por tabulação, linhas por newline
-            const text = data
-            .map(columns => columns.join('\t'))
-            .join('\n');
+            if (nextPage) {
+                showCollectionStatus(
+                    `Página ${getCurrentPageNumber()} capturada. Indo para próxima página...`
+                );
 
-            try {
-                await navigator.clipboard.writeText(text);
-                showCopyFeedback('Copiado!');
-            } catch (error) {
-                // Fallback para contextos em que Clipboard API não funciona
-                copyWithFallback(text);
-                showCopyFeedback('Copiado!');
+                window.location.href = nextPage;
+                return;
+            }
+
+            // Se só existe uma página, copia imediatamente
+            const success = await writeClipboard(toTSV(students));
+
+            clearCollection();
+
+            showCollectionStatus(
+                success ? 'Notas copiadas!' : 'Não foi possível acessar a área de transferência.'
+            );
+        }
+
+        async function resumeGradeCollection() {
+            if (collectionResumeRunning) return;
+            collectionResumeRunning = true;
+
+            const collection = loadCollection();
+            if (!collection) return;
+
+            // Pequeno atraso para garantir que a tabela esteja pronta
+            await new Promise(resolve => setTimeout(resolve, 300));
+
+            const currentPage = getCurrentPageNumber();
+
+            // Evita capturar a mesma página mais de uma vez
+            if (!collection.visitedPages.includes(currentPage)) {
+                const newStudents = getCurrentPageGrades();
+
+                collection.students.push(...newStudents);
+                collection.visitedPages.push(currentPage);
+
+                saveCollection(collection);
+            }
+
+            const nextPage = getNextPageLink();
+
+            if (nextPage) {
+                showCollectionStatus(
+                    `Página ${currentPage} capturada (${collection.students.length} alunos). Continuando...`
+                );
+
+                // Continua a navegação sequencial
+                window.location.href = nextPage;
+                return;
+            }
+
+            // Última página: finaliza a coleta
+            const text = toTSV(collection.students);
+
+            const success = await writeClipboard(text);
+
+            if (success) {
+                clearCollection();
+
+                showCollectionStatus(
+                    `Concluído! ${collection.students.length} alunos copiados.`
+                );
+            } else {
+                showFinalCopyButton(text, collection.students.length);
             }
         }
+
+        function showCollectionStatus(message) {
+            let status = document.getElementById('nota-copy-status');
+
+            if (!status) {
+                status = document.createElement('div');
+                status.id = 'nota-copy-status';
+
+                Object.assign(status.style, {
+                    position: 'fixed',
+                    bottom: '20px',
+                    right: '20px',
+                    zIndex: '99999',
+                    background: '#263746',
+                    color: '#fff',
+                    padding: '12px 18px',
+                    borderRadius: '8px',
+                    boxShadow: '0 4px 12px rgba(0,0,0,.25)',
+                    fontSize: '14px'
+                });
+
+                document.body.appendChild(status);
+            }
+
+            status.textContent = message;
+        }
+
+        function showFinalCopyButton(text, count) {
+            showCollectionStatus(`Coleta concluída: ${count} alunos.`);
+
+            const status = document.getElementById('nota-copy-status');
+            if (!status) return;
+
+            const button = document.createElement('button');
+
+            button.textContent = 'Copiar dados';
+            button.style.cssText = `
+        margin-left: 12px;
+        padding: 6px 10px;
+        cursor: pointer;
+        border-radius: 4px;
+        border: none;
+    `;
+
+            button.addEventListener('click', async () => {
+                const success = await writeClipboard(text);
+
+                if (success) {
+                    clearCollection();
+                    status.textContent = `${count} alunos copiados com sucesso!`;
+                }
+            });
+
+            status.appendChild(button);
+        }
+
+
 
         function copyWithFallback(text) {
             const textarea = document.createElement('textarea');
@@ -1874,6 +2114,28 @@ function abrirModalRegistros(lista, tituloModal = "Links dos Registros") {
         /* Texto Nota */
         #completion-progress .nota-header-label {
             font-weight: bold;
+        }
+
+        /* Checkbox de inclusão de cabeçalhos */
+        #completion-progress th.nota .nota-include-columns {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 4px;
+            font-size: 10px;
+            font-weight: normal;
+            white-space: nowrap;
+            cursor: pointer;
+            margin: 0;
+        }
+
+        #completion-progress th.nota .nota-include-columns input[type="checkbox"] {
+            margin: 0;
+            cursor: pointer;
+        }
+
+        #completion-progress th.nota .nota-include-columns span {
+            cursor: pointer;
         }
     `;
 
