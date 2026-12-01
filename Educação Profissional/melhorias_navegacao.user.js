@@ -1721,8 +1721,11 @@ function abrirModalRegistros(lista, tituloModal = "Links dos Registros") {
 
         function getGradeText(row) {
             const gradeCell = row.querySelector(`td.${CONFIG.cellClass}`);
-            return gradeCell?.textContent.trim() || '0,00';
+            if (!gradeCell) return '0,00';
+            // conversão para vírgula
+            return gradeCell.textContent.trim().replace('.', ',');
         }
+        
 
         async function copyGrades() {
             const table = getTable();
